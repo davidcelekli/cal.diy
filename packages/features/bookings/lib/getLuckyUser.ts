@@ -621,9 +621,11 @@ export class LuckyUserService implements ILuckyUserService {
       const fullDayBusyTimes = userBusyTime.busyTimes
         .filter((busyTime) => {
           if (!busyTime.timeZone) return false;
-          const timezoneOffset = dayjs(busyTime.start).tz(busyTime.timeZone).utcOffset() * 60000;
-          let start = new Date(new Date(busyTime.start).getTime() + timezoneOffset);
-          const end = new Date(new Date(busyTime.end).getTime() + timezoneOffset);
+          const startOffset = dayjs(busyTime.start).tz(busyTime.timeZone).utcOffset() * 60000;
+          // Sampled separately because a block that crosses a DST change has a different offset at each end
+          const endOffset = dayjs(busyTime.end).tz(busyTime.timeZone).utcOffset() * 60000;
+          let start = new Date(new Date(busyTime.start).getTime() + startOffset);
+          const end = new Date(new Date(busyTime.end).getTime() + endOffset);
 
           const earliestStartTime = new Date(Date.UTC(new Date().getFullYear(), new Date().getMonth(), 1));
           if (start < earliestStartTime) start = earliestStartTime;

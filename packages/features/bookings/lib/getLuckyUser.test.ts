@@ -881,6 +881,95 @@ describe("maximize availability and weights", () => {
     ).resolves.toStrictEqual(users[0]);
   });
 
+  describe("full day calendar events around a DST change", () => {
+    // Host 1 was busy all day, host 2 took two bookings during that day and host 1 has one
+    // booking from earlier in the month. Counting the busy day as OOO gives host 1 a
+    // calibration of 2, so host 2 should be picked; ignoring it picks host 1.
+    const pickLuckyUserAfterFullDayBusyTime = async (busyTime: {
+      start: Date;
+      end: Date;
+      timeZone: string;
+    }) => {
+      vi.setSystemTime(new Date("2021-03-31T12:00:00Z"));
+
+      try {
+        const users: GetLuckyUserAvailableUsersType = [
+          buildUser({ id: 1, username: "test1", name: "Test User 1", email: "test1@example.com" }),
+          buildUser({ id: 2, username: "test2", name: "Test User 2", email: "test2@example.com" }),
+        ];
+
+        const allRRHosts = users.map((user) => ({
+          user: { id: user.id, email: user.email, credentials: [], userLevelSelectedCalendars: [] },
+          weight: user.weight,
+          createdAt: new Date(0),
+        }));
+
+        CalendarManagerMock.getBusyCalendarTimes
+          .mockResolvedValueOnce({ success: true, data: [busyTime] })
+          .mockResolvedValue({ success: true, data: [] });
+
+        prismaMock.outOfOfficeEntry.findMany.mockResolvedValue([]);
+        prismaMock.user.findMany.mockResolvedValue(users);
+        prismaMock.host.findMany.mockResolvedValue([]);
+
+        const duringBusyTime = (hours: number) =>
+          new Date(new Date(busyTime.start).getTime() + hours * 60 * 60 * 1000);
+
+        prismaMock.booking.findMany.mockResolvedValue([
+          buildBooking({ id: 1, userId: 1, createdAt: new Date("2021-03-05T15:00:00Z") }),
+          buildBooking({ id: 2, userId: 2, createdAt: duringBusyTime(10) }),
+          buildBooking({ id: 3, userId: 2, createdAt: duringBusyTime(14) }),
+        ]);
+
+        return await luckyUserService.getLuckyUser({
+          availableUsers: users,
+          eventType: {
+            id: 1,
+            isRRWeightsEnabled: true,
+            team: { rrResetInterval: RRResetInterval.MONTH, rrTimestampBasis: RRTimestampBasis.CREATED_AT },
+            includeNoShowInRRCalculation: false,
+          },
+          allRRHosts,
+        });
+      } finally {
+        vi.setSystemTime(new Date("2021-06-20T11:59:59Z"));
+      }
+    };
+
+    it("applies calibration for a full day event on a day without a DST change", async () => {
+      // 2021-03-20 in America/New_York (UTC-4 all day)
+      const luckyUser = await pickLuckyUserAfterFullDayBusyTime({
+        start: new Date("2021-03-20T04:00:00Z"),
+        end: new Date("2021-03-21T04:00:00Z"),
+        timeZone: "America/New_York",
+      });
+
+      expect(luckyUser.id).toBe(2);
+    });
+
+    it("applies calibration for a full day event on the day DST starts", async () => {
+      // 2021-03-14 in America/New_York is 23 hours long: UTC-5 at midnight, UTC-4 at the next midnight
+      const luckyUser = await pickLuckyUserAfterFullDayBusyTime({
+        start: new Date("2021-03-14T05:00:00Z"),
+        end: new Date("2021-03-15T04:00:00Z"),
+        timeZone: "America/New_York",
+      });
+
+      expect(luckyUser.id).toBe(2);
+    });
+
+    it("applies calibration for a multi-day busy block that spans a DST change", async () => {
+      // 2021-03-27 to 2021-03-29 in Europe/Berlin is 71 hours long: DST starts on 2021-03-28
+      const luckyUser = await pickLuckyUserAfterFullDayBusyTime({
+        start: new Date("2021-03-26T23:00:00Z"),
+        end: new Date("2021-03-29T22:00:00Z"),
+        timeZone: "Europe/Berlin",
+      });
+
+      expect(luckyUser.id).toBe(2);
+    });
+  });
+
   it("applies calibration to newly added hosts so they are not penalized unfairly compared to their peers", async () => {
     const users: GetLuckyUserAvailableUsersType = [
       buildUser({
